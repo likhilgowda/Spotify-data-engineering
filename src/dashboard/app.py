@@ -203,11 +203,23 @@ def render_dashboard() -> None:
             location = st.text_input("Processed Parquet Directory", value=default_local_dir)
             s3_prefix = "processed"
         else:
-            location = st.text_input("Processed S3 Bucket", value=default_s3_bucket)
+            location = st.text_input(
+                "Processed S3 Bucket",
+                value=default_s3_bucket,
+                placeholder="spotify-etl-dev-processed-<account_id>",
+            )
             s3_prefix = st.text_input("S3 Prefix", value="processed")
 
     if not location:
-        st.info("Provide a local processed Parquet directory or an S3 bucket name in the sidebar.")
+        if source_mode == "Amazon S3":
+            st.info(
+                "Enter your S3 bucket name in the sidebar (e.g. `spotify-etl-dev-processed-755329540298`) "
+                "and configure `PROCESSED_S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and "
+                "`AWS_DEFAULT_REGION` in Streamlit **App Settings -> Secrets** (or local `.env`). "
+                "To view the dashboard immediately without AWS credentials, select **Local Parquet** in the sidebar."
+            )
+        else:
+            st.info("Provide a local processed Parquet directory in the sidebar.")
         return
 
     try:
