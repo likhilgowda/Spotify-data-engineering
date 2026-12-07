@@ -199,7 +199,8 @@ def render_dashboard() -> None:
 
     with st.sidebar:
         st.header("Data Source")
-        source_mode = st.radio("Source", ["Local Parquet", "Amazon S3"], index=0)
+        default_source_idx = 1 if default_s3_bucket else 0
+        source_mode = st.radio("Source", ["Local Parquet", "Amazon S3"], index=default_source_idx)
 
     if source_mode == "Local Parquet":
         location = default_local_dir

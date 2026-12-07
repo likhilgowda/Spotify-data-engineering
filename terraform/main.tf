@@ -11,10 +11,11 @@ locals {
   processed_bucket_name      = "${local.name_prefix}-processed-${local.account_id}"
   athena_results_bucket_name = "${local.name_prefix}-athena-results-${local.account_id}"
 
-  lambda_function_name = "${local.name_prefix}-extract"
-  glue_job_name        = "${local.name_prefix}-transform"
-  glue_crawler_name    = "${local.name_prefix}-processed-crawler"
-  glue_database_name   = "spotify_analytics"
+  lambda_function_name           = "${local.name_prefix}-extract"
+  transform_lambda_function_name = "${local.name_prefix}-transform-lambda"
+  glue_job_name                  = "${local.name_prefix}-transform"
+  glue_crawler_name              = "${local.name_prefix}-processed-crawler"
+  glue_database_name             = "spotify_analytics"
 }
 
 # =============================================================================
@@ -266,6 +267,181 @@ resource "aws_lambda_permission" "allow_eventbridge" {
   function_name = aws_lambda_function.spotify_extract.function_name
   principal     = "events.amazonaws.com"
   source_arn    = aws_cloudwatch_event_rule.daily_spotify_extract.arn
+}
+
+# =============================================================================
+# Lambda Transformer (Pandas/PyArrow S3 -> Parquet + Athena Partition Repair)
+# =============================================================================
+
+resource "aws_iam_role" "lambda_transform" {
+  name               = "${local.name_prefix}-lambda-transform-role"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_cloudwatch_log_group" "lambda_transform" {
+  name              = "/aws/lambda/${local.transform_lambda_function_name}"
+  retention_in_days = 30
+}
+
+data "aws_iam_policy_document" "lambda_transform_policy" {
+  statement {
+    sid    = "ReadRawJsonFromS3"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:ListBucket",
+    ]
+    resources = [
+      aws_s3_bucket.raw.arn,
+      "${aws_s3_bucket.raw.arn}/raw/*",
+    ]
+  }
+
+  statement {
+    sid    = "ManageProcessedParquetInS3"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:PutObject",
+      "s3:DeleteObject",
+      "s3:ListBucket",
+    ]
+    resources = [
+      aws_s3_bucket.processed.arn,
+      "${aws_s3_bucket.processed.arn}/processed/*",
+    ]
+  }
+
+  statement {
+    sid    = "AthenaResultsBucketAccess"
+    effect = "Allow"
+    actions = [
+      "s3:GetBucketLocation",
+      "s3:GetObject",
+      "s3:ListBucket",
+      "s3:PutObject",
+    ]
+    resources = [
+      aws_s3_bucket.athena_results.arn,
+      "${aws_s3_bucket.athena_results.arn}/*",
+    ]
+  }
+
+  statement {
+    sid    = "RepairAthenaPartitions"
+    effect = "Allow"
+    actions = [
+      "athena:StartQueryExecution",
+      "athena:GetQueryExecution",
+      "glue:GetDatabase",
+      "glue:GetTable",
+      "glue:GetPartitions",
+      "glue:CreatePartition",
+      "glue:BatchCreatePartition",
+    ]
+    resources = [
+      "arn:aws:athena:${local.region}:${local.account_id}:workgroup/${aws_athena_workgroup.spotify_analytics.name}",
+      "arn:aws:glue:${local.region}:${local.account_id}:catalog",
+      aws_glue_catalog_database.spotify_analytics.arn,
+      "arn:aws:glue:${local.region}:${local.account_id}:table/${local.glue_database_name}/*",
+    ]
+  }
+
+  statement {
+    sid    = "WriteTransformLambdaLogs"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogStream",
+      "logs:PutLogEvents",
+    ]
+    resources = [
+      "${aws_cloudwatch_log_group.lambda_transform.arn}:*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_transform_inline" {
+  name   = "${local.name_prefix}-lambda-transform-policy"
+  role   = aws_iam_role.lambda_transform.id
+  policy = data.aws_iam_policy_document.lambda_transform_policy.json
+}
+
+data "archive_file" "transform_lambda_zip" {
+  type        = "zip"
+  source_file = "${path.module}/../src/lambda/transform_lambda.py"
+  output_path = "${path.module}/builds/transform_lambda.zip"
+}
+
+resource "aws_lambda_function" "spotify_transform" {
+  function_name    = local.transform_lambda_function_name
+  description      = "Transforms raw Spotify JSON in S3 into star-schema Parquet and repairs Athena partitions"
+  role             = aws_iam_role.lambda_transform.arn
+  runtime          = "python3.11"
+  handler          = "transform_lambda.lambda_handler"
+  filename         = data.archive_file.transform_lambda_zip.output_path
+  source_code_hash = data.archive_file.transform_lambda_zip.output_base64sha256
+  layers           = [var.aws_sdk_pandas_layer_arn]
+  timeout          = 180
+  memory_size      = 512
+
+  environment {
+    variables = {
+      RAW_S3_BUCKET       = aws_s3_bucket.raw.bucket
+      RAW_S3_PREFIX       = "raw"
+      PROCESSED_S3_BUCKET = aws_s3_bucket.processed.bucket
+      PROCESSED_S3_PREFIX = "processed"
+      ATHENA_DATABASE     = aws_glue_catalog_database.spotify_analytics.name
+      ATHENA_WORKGROUP    = aws_athena_workgroup.spotify_analytics.name
+      LOG_LEVEL           = "INFO"
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.lambda_transform,
+    aws_iam_role_policy.lambda_transform_inline,
+  ]
+}
+
+resource "aws_lambda_permission" "allow_s3_raw_trigger" {
+  statement_id   = "AllowExecutionFromS3RawBucket"
+  action         = "lambda:InvokeFunction"
+  function_name  = aws_lambda_function.spotify_transform.function_name
+  principal      = "s3.amazonaws.com"
+  source_arn     = aws_s3_bucket.raw.arn
+  source_account = local.account_id
+}
+
+resource "aws_s3_bucket_notification" "raw_to_transform_lambda" {
+  bucket = aws_s3_bucket.raw.id
+
+  lambda_function {
+    lambda_function_arn = aws_lambda_function.spotify_transform.arn
+    events              = ["s3:ObjectCreated:*"]
+    filter_prefix       = "raw/"
+    filter_suffix       = "audio_features_raw.json"
+  }
+
+  depends_on = [aws_lambda_permission.allow_s3_raw_trigger]
+}
+
+resource "aws_cloudwatch_event_rule" "daily_spotify_transform" {
+  name                = "${local.name_prefix}-daily-transform-0115"
+  description         = "Backup daily trigger for Lambda Parquet transformer at 01:15 UTC"
+  schedule_expression = "cron(15 1 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "transform_lambda_target" {
+  rule      = aws_cloudwatch_event_rule.daily_spotify_transform.name
+  target_id = "SpotifyTransformLambda"
+  arn       = aws_lambda_function.spotify_transform.arn
+}
+
+resource "aws_lambda_permission" "allow_eventbridge_transform" {
+  statement_id  = "AllowTransformExecutionFromEventBridge"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.spotify_transform.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.daily_spotify_transform.arn
 }
 
 # =============================================================================

@@ -43,6 +43,16 @@ output "lambda_role_arn" {
   value       = aws_iam_role.lambda_extract.arn
 }
 
+output "transform_lambda_function_name" {
+  description = "Name of the daily S3-to-Parquet Lambda transformer function"
+  value       = aws_lambda_function.spotify_transform.function_name
+}
+
+output "transform_lambda_function_arn" {
+  description = "ARN of the daily S3-to-Parquet Lambda transformer function"
+  value       = aws_lambda_function.spotify_transform.arn
+}
+
 output "eventbridge_rule_arn" {
   description = "ARN of the daily 1 AM UTC EventBridge schedule rule"
   value       = aws_cloudwatch_event_rule.daily_spotify_extract.arn

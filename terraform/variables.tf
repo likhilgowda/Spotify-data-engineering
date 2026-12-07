@@ -72,3 +72,9 @@ variable "lambda_source_dir" {
   type        = string
   default     = "../src/lambda"
 }
+
+variable "aws_sdk_pandas_layer_arn" {
+  description = "AWS managed AWSSDKPandas Python 3.11 Lambda layer ARN for Parquet transformation"
+  type        = string
+  default     = "arn:aws:lambda:us-east-1:336392948345:layer:AWSSDKPandas-Python311:35"
+}
