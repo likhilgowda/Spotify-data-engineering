@@ -195,31 +195,27 @@ def render_dashboard() -> None:
         default_local_dir = "./data/processed"
 
     default_s3_bucket = _get_config("PROCESSED_S3_BUCKET")
+    default_s3_prefix = _get_config("PROCESSED_S3_PREFIX", "processed")
 
     with st.sidebar:
         st.header("Data Source")
         source_mode = st.radio("Source", ["Local Parquet", "Amazon S3"], index=0)
-        if source_mode == "Local Parquet":
-            location = st.text_input("Processed Parquet Directory", value=default_local_dir)
-            s3_prefix = "processed"
-        else:
-            location = st.text_input(
-                "Processed S3 Bucket",
-                value=default_s3_bucket,
-                placeholder="spotify-etl-dev-processed-<account_id>",
-            )
-            s3_prefix = st.text_input("S3 Prefix", value="processed")
+
+    if source_mode == "Local Parquet":
+        location = default_local_dir
+        s3_prefix = default_s3_prefix
+    else:
+        location = default_s3_bucket
+        s3_prefix = default_s3_prefix
 
     if not location:
         if source_mode == "Amazon S3":
             st.info(
-                "Enter your S3 bucket name in the sidebar (e.g. `spotify-etl-dev-processed-755329540298`) "
-                "and configure `PROCESSED_S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and "
-                "`AWS_DEFAULT_REGION` in Streamlit **App Settings -> Secrets** (or local `.env`). "
-                "To view the dashboard immediately without AWS credentials, select **Local Parquet** in the sidebar."
+                "Amazon S3 data source is not configured. Set `PROCESSED_S3_BUCKET` and AWS credentials "
+                "in Streamlit App Settings -> Secrets (or `.env`), or select **Local Parquet** in the sidebar."
             )
         else:
-            st.info("Provide a local processed Parquet directory in the sidebar.")
+            st.info("No local processed Parquet directory was found.")
         return
 
     try:
