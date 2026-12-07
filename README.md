@@ -1,26 +1,58 @@
-# Spotify End-to-End AWS ETL Pipeline
+<p align="center">
+  <img src="docs/images/banner.png" alt="Spotify Data Engineering" width="460" />
+</p>
 
-A production-ready, low-cost data engineering pipeline that extracts **Spotify Top 50 Global** tracks, artist profiles, and audio features from the Spotify Web API, lands partitioned raw JSON in Amazon S3, transforms and validates the data into a Parquet star schema using AWS Glue (PySpark), catalogs tables for Amazon Athena SQL analytics, and visualizes insights in Amazon QuickSight (plus a free local Streamlit dashboard).
+<h1 align="center">Spotify End-to-End AWS Data Engineering Pipeline</h1>
+
+<p align="center">
+  <strong>Automated ingestion, PySpark star-schema modeling, Athena SQL analytics, and interactive QuickSight &amp; Streamlit dashboards built on AWS and Terraform.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white" alt="Python 3.11" />
+  <img src="https://img.shields.io/badge/AWS-Lambda%20%7C%20S3%20%7C%20Glue%20%7C%20Athena-FF9900?logo=amazonwebservices&logoColor=white" alt="AWS" />
+  <img src="https://img.shields.io/badge/PySpark-Glue%204.0-E25A1C?logo=apachespark&logoColor=white" alt="PySpark" />
+  <img src="https://img.shields.io/badge/Terraform-IaC-7B42BC?logo=terraform&logoColor=white" alt="Terraform" />
+  <img src="https://img.shields.io/badge/Streamlit-Dashboard-FF4B4B?logo=streamlit&logoColor=white" alt="Streamlit" />
+</p>
 
 ---
 
-## 1. Architecture Diagram
+## Overview
+
+This project implements a complete, production-grade data engineering pipeline that tracks **Top 50 Global** chart music, artist profiles, and track audio features (`danceability`, `energy`, `valence`, `tempo`, `loudness`, `acousticness`, `speechiness`, and more):
+
+- **Resilient Ingestion (`AWS Lambda`):** Uses Spotipy (`Client Credentials Flow`) with `429 Retry-After` exponential backoff, automatic token refresh, and batched pagination (`100` tracks/features, `50` artists). When Spotify returns `403` (for example on non-Premium Developer Mode accounts), `EXTRACTION_SOURCE=auto` automatically falls back to free public APIs (**Deezer Top Worldwide** + **ReccoBeats audio features**) using the exact same raw JSON schema.
+- **Medallion Storage (`Amazon S3`):** Lands Hive-partitioned raw JSON (`raw/year=YYYY/month=MM/day=DD/`) with a **90-day Glacier lifecycle rule** and stores Snappy-compressed star-schema Parquet tables partitioned by `release_year` under `processed/`.
+- **PySpark Transformation & Data Quality (`AWS Glue 4.0`):** Flattens nested payloads, deduplicates by `track_id` (latest `fetched_at`), enforces schema and range checks (aborting if `>5%` of records fail), derives `energy_category`, `mood`, and `is_hit`, and explodes many-to-many track-artist links into `track_artist_bridge`.
+- **SQL Analytics & Visualization (`Athena`, `QuickSight`, `Streamlit`):** Registers tables in the `spotify_analytics` Glue Catalog for Trino/Athena SQL queries, provides a full Amazon QuickSight dashboard spec, and ships a live Streamlit + Plotly dashboard ready for local use or **Streamlit Community Cloud**.
+
+---
+
+## Architecture
+
+<p align="center">
+  <img src="docs/images/architecture.jpg" alt="Spotify Data Engineering Pipeline Architecture" width="100%" />
+</p>
+
+<details>
+<summary>Text Architecture Diagram (ASCII)</summary>
 
 ```text
 +-----------------------+      Daily 01:00 UTC      +-----------------------------+
 |  Amazon EventBridge   |-------------------------->|    AWS Lambda (Python 3.11) |
 |  cron(0 1 * * ? *)    |                           |  src/lambda/spotify_extract |
 +-----------------------+                           |  - Spotipy Client Creds     |
+                                                    |  - Auto fallback: Public API|
                                                     |  - 429 Retry-After Backoff  |
-                                                    |  - Pagination (100/50)      |
                                                     +--------------+--------------+
                                                                    |
                                                                    v
 +-----------------------+                           +-----------------------------+
-|  Spotify Web API      |<-- HTTPS (OAuth2 Token) --|  S3 Raw Bucket              |
-|  - Playlist Tracks    |                           |  raw/year=YYYY/month=MM/    |
-|  - Artists (genres)   |                           |      day=DD/*_raw.json      |
-|  - Audio Features     |                           |  Lifecycle: 90d -> Glacier  |
+|  Spotify Web API /    |<-- HTTPS (OAuth2 / REST) -|  S3 Raw Bucket              |
+|  Deezer + ReccoBeats  |                           |  raw/year=YYYY/month=MM/    |
+|  - Playlist Tracks    |                           |      day=DD/*_raw.json      |
+|  - Artists & Features |                           |  Lifecycle: 90d -> Glacier  |
 +-----------------------+                           +--------------+--------------+
                                                                    |
                                                                    v
@@ -32,7 +64,7 @@ A production-ready, low-cost data engineering pipeline that extracts **Spotify T
 |  - dim_* / bridge/    |                           |  - M:N track_artist_bridge  |
 +-----------+-----------+                           +-----------------------------+
             |
-            | Daily 02:00 UTC
+            | Daily 02:00 UTC (or Athena DDL)
             v
 +-----------------------+                           +-----------------------------+
 |  AWS Glue Crawler     |-------------------------->|  AWS Glue Data Catalog      |
@@ -44,26 +76,47 @@ A production-ready, low-cost data engineering pipeline that extracts **Spotify T
                                        v                                                       v
                         +-----------------------------+                         +-----------------------------+
                         |  Amazon Athena              |                         |  Amazon QuickSight /        |
-                        |  sql/athena/*.sql           |------------------------>|  Local Streamlit Dashboard  |
+                        |  sql/athena/*.sql           |------------------------>|  Streamlit + Plotly         |
                         |  Workgroup + S3 Results     |                         |  dashboards/quicksight/     |
                         +-----------------------------+                         |  src/dashboard/app.py       |
                                                                                 +-----------------------------+
 ```
 
+</details>
+
 ---
 
-## 2. Project Structure
+## Star Schema Data Model
+
+Full schema definitions, primary/foreign keys, partition keys, and data quality gates are documented in [docs/data_model.md](docs/data_model.md):
+
+- **Fact Table:** `fact_listening_features` (partitioned by `release_year`; includes `danceability`, `energy`, `valence`, `tempo`, `loudness`, `acousticness`, `speechiness`, `popularity`, `duration_min`, `energy_category`, `mood`, `is_hit`)
+- **Dimension Tables:** `dim_artist`, `dim_album` (partitioned by `release_year`), `dim_track` (partitioned by `release_year`), `dim_date`
+- **Bridge Table:** `track_artist_bridge` (resolves many-to-many track-to-artist collaborations)
+
+---
+
+## Project Structure
 
 ```text
 .
+├── .streamlit/
+│   ├── config.toml                         # Streamlit dark theme & server settings
+│   └── secrets.toml.example                # Template for Streamlit Community Cloud S3 secrets
 ├── dashboards/
 │   └── quicksight/
-│       ├── dashboard_spec.json        # Structured QuickSight dataset, filters & 7 visuals
-│       └── dashboard_spec.md          # Step-by-step QuickSight import & setup guide
+│       ├── dashboard_spec.json             # QuickSight dataset, filters & 7-visual JSON spec
+│       └── dashboard_spec.md               # Step-by-step QuickSight setup guide
+├── data/
+│   └── processed/                          # Partitioned Parquet snapshot for Streamlit Cloud
 ├── docs/
-│   └── data_model.md                  # Star schema diagram, grain, DQ & derived logic
+│   ├── data_model.md                       # Star schema diagram, grain & DQ rules
+│   └── images/
+│       ├── architecture.jpg                # Pipeline architecture visual
+│       └── banner.png                      # Project banner
 ├── sql/
 │   └── athena/
+│       ├── 00_create_tables.sql            # External table DDL + MSCK REPAIR TABLE
 │       ├── avg_audio_features_by_genre.sql
 │       ├── energy_vs_danceability_by_mood.sql
 │       ├── explicit_vs_non_explicit_popularity.sql
@@ -72,33 +125,35 @@ A production-ready, low-cost data engineering pipeline that extracts **Spotify T
 │       └── top_artists_by_avg_popularity.sql
 ├── src/
 │   ├── dashboard/
-│   │   └── app.py                     # Local Streamlit + Plotly dashboard (free QuickSight alt)
+│   │   ├── app.py                          # Streamlit + Plotly dashboard (Local & S3 modes)
+│   │   └── requirements.txt                # Lightweight dashboard dependencies
 │   ├── glue/
-│   │   └── transform_spotify.py       # PySpark ETL, DQ checks, dedup, star schema Parquet
+│   │   └── transform_spotify.py            # PySpark ETL, DQ checks, dedup & star schema
 │   └── lambda/
-│       └── spotify_extract.py         # Spotipy extractor with rate-limit/token handling
+│       └── spotify_extract.py              # Spotipy + free public API extractor
 ├── terraform/
-│   ├── main.tf                        # S3, lifecycle, IAM, Lambda, EventBridge, Glue, Athena
-│   ├── outputs.tf                     # Bucket names, ARNs, Lambda/Glue/Athena outputs
+│   ├── main.tf                             # S3, lifecycle, IAM, Lambda, EventBridge, Glue, Athena
+│   ├── outputs.tf                          # Bucket names, ARNs & resource outputs
 │   ├── terraform.tfvars.example
 │   ├── variables.tf
 │   └── versions.tf
 ├── tests/
-│   ├── test_spotify_api.py            # Mocked Spotipy extraction, 429/401 & S3 tests
-│   └── test_transform.py              # PySpark unit tests for ETL transformations & DQ
+│   ├── test_spotify_api.py                 # Unit tests for pagination, 429/401/403 & S3 keys
+│   └── test_transform.py                   # PySpark unit tests for flattening, DQ & bridge
 ├── .env.example
 ├── .gitignore
 ├── README.md
-└── requirements.txt
+├── requirements-etl.txt                    # PySpark & pytest for local ETL/testing
+└── requirements.txt                        # Core runtime & Streamlit Cloud dependencies
 ```
 
 ---
 
-## 3. Prerequisites & Local Setup
+## Setup & Prerequisites
 
-- **Python 3.11+** and **Java 11+** (Java is required locally for PySpark)
-- **Terraform >= 1.5** and **AWS CLI v2** configured (`aws configure`)
-- A free **Spotify Developer Account**
+- **Python 3.11+** and **Java 11 or 17** (required locally for PySpark; tested with Java 17)
+- **Terraform >= 1.5** and **AWS CLI v2** (`aws configure`)
+- **Spotify Developer App** (optional when using `EXTRACTION_SOURCE=auto` or `public_api`)
 
 ```bash
 python -m venv .venv
@@ -113,173 +168,108 @@ cp .env.example .env
 
 ---
 
-## 4. How to Create a Spotify Developer App (Client ID & Secret)
+## Obtaining Spotify API Credentials & Playlist ID
 
-1. Go to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and sign in with your Spotify account.
-2. Click **Create app**.
-3. Enter an **App name** (e.g., `spotify-etl-pipeline`), **App description**, and set **Redirect URI** to `http://127.0.0.1:8888/callback` (required by the form even though Client Credentials Flow does not use interactive redirects).
-4. Under *Which API/SDKs are you planning to use?*, check **Web API**, accept the terms, and click **Save**.
-5. Open your new app's **Settings** -> copy the **Client ID** and click **View client secret** to copy the **Client Secret**.
-6. Paste both into your `.env` file as `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`.
+### 1. Create a Spotify Developer App
+1. Sign in to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) *(note: Spotify requires an active Premium subscription for new developer apps)*.
+2. Click **Create app**, set **Redirect URI** to `http://127.0.0.1:8888/callback`, enable **Web API**, and save.
+3. Under **Settings**, copy **Client ID** and **Client Secret** into `.env` (`SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`).
 
----
+### 2. Get the Playlist ID from Spotify Charts
+1. Open [Spotify Charts](https://charts.spotify.com/) -> **Global** -> **Open in Spotify** (or search **Top 50 - Global**).
+2. Click **... -> Share -> Copy link to playlist** (`https://open.spotify.com/playlist/37i9dQZEVXbMDoHDwVN2tF?...`).
+3. Set `SPOTIFY_PLAYLIST_ID=37i9dQZEVXbMDoHDwVN2tF` in `.env`.
 
-## 5. How to Get the Playlist ID from Spotify Charts
-
-1. Open [Spotify](https://open.spotify.com/) and search for **Top 50 - Global** (or visit [Spotify Charts](https://charts.spotify.com/) -> click **Global** -> **Open in Spotify**).
-2. Click the three dots (`...`) -> **Share** -> **Copy link to playlist**.
-3. The URL looks like:
-   `https://open.spotify.com/playlist/37i9dQZEVXbMDoHDwVN2tF?si=...`
-4. The string between `/playlist/` and `?` is the Playlist ID:
-   `37i9dQZEVXbMDoHDwVN2tF`.
-5. Set `SPOTIFY_PLAYLIST_ID=37i9dQZEVXbMDoHDwVN2tF` in `.env` (and `terraform.tfvars`).
+> **Free Mode (`EXTRACTION_SOURCE=auto` / `public_api`):** If your Spotify account is on the free tier (`403 Active premium subscription required`), `src/lambda/spotify_extract.py` automatically falls back to Deezer's public **Top Worldwide** API and **ReccoBeats** audio features at `$0` cost.
 
 ---
 
-## 6. Test Lambda Locally
+## Running Locally
 
-Set `LOCAL_OUTPUT_DIR=./local_raw_output` in `.env` to extract real Spotify data directly to your local filesystem without touching AWS:
-
-```bash
+### 1. Extract Raw JSON
+```powershell
+$env:LOCAL_OUTPUT_DIR = "./local_raw_output"
 python src/lambda/spotify_extract.py
 ```
 
-Raw JSON files are written to:
-`local_raw_output/raw/year=YYYY/month=MM/day=DD/{tracks_raw,artists_raw,audio_features_raw}.json`
-
-To test uploading directly to an existing S3 bucket, unset `LOCAL_OUTPUT_DIR` and set `RAW_S3_BUCKET=<your-raw-bucket>` in `.env`.
-
----
-
-## 7. Deploy AWS Infrastructure with Terraform
-
-Because AWS Lambda Python 3.11 does not pre-install `spotipy`, bundle `spotipy` alongside `src/lambda/spotify_extract.py` into a build folder before `terraform apply`:
-
-```bash
-mkdir -p build/lambda_package
-cp src/lambda/spotify_extract.py build/lambda_package/
-pip install spotipy -t build/lambda_package/
-```
-
-On Windows PowerShell:
-
+### 2. Transform with PySpark
 ```powershell
-New-Item -ItemType Directory -Force build/lambda_package | Out-Null
-Copy-Item src/lambda/spotify_extract.py build/lambda_package/
-pip install spotipy -t build/lambda_package/
-```
-
-Then initialize and apply Terraform:
-
-```bash
-cd terraform
-terraform init
-terraform plan \
-  -var="spotify_client_id=$env:SPOTIFY_CLIENT_ID" \
-  -var="spotify_client_secret=$env:SPOTIFY_CLIENT_SECRET" \
-  -var="lambda_source_dir=../build/lambda_package"
-
-terraform apply \
-  -var="spotify_client_id=$env:SPOTIFY_CLIENT_ID" \
-  -var="spotify_client_secret=$env:SPOTIFY_CLIENT_SECRET" \
-  -var="lambda_source_dir=../build/lambda_package"
-```
-
-Capture the outputs (`raw_bucket_name`, `processed_bucket_name`, `athena_results_bucket_name`, `lambda_function_name`, `glue_job_name`, `glue_crawler_name`, `athena_workgroup_name`):
-
-```bash
-terraform output
-```
-
----
-
-## 8. Run the Glue ETL Job & Crawler
-
-You can run the transformation either locally with PySpark or on AWS Glue:
-
-### Local PySpark Execution
-
-```bash
-python src/glue/transform_spotify.py \
-  --raw-path "./local_raw_output/raw/year=*/month=*/day=*" \
+# Windows: ensure JAVA_HOME points to Java 11 or 17
+$env:SPARK_USER = "spark"
+python src/glue/transform_spotify.py `
+  --raw-path "./local_raw_output/raw/year=*/month=*/day=*" `
   --processed-path "./local_processed_output"
 ```
 
-### AWS Glue Execution
-
-1. Trigger the Lambda once manually (or wait for the 01:00 UTC EventBridge trigger):
-   ```bash
-   aws lambda invoke --function-name spotify-etl-dev-extract response.json
-   ```
-2. Start the Glue PySpark job:
-   ```bash
-   aws glue start-job-run --job-name spotify-etl-dev-transform
-   ```
-3. After the job succeeds, run the Glue Crawler (also scheduled daily at 02:00 UTC) to register/update Athena tables:
-   ```bash
-   aws glue start-crawler --name spotify-etl-dev-processed-crawler
-   ```
-
----
-
-## 9. Query in Amazon Athena
-
-1. Open the **Amazon Athena** console.
-2. Select workgroup **`spotify-etl-dev-workgroup`** (automatically wired to the `athena-results` S3 bucket).
-3. Select database **`spotify_analytics`**.
-4. Run any of the 6 curated queries in `sql/athena/`:
-   - `top_10_most_popular_tracks.sql`
-   - `top_artists_by_avg_popularity.sql`
-   - `avg_audio_features_by_genre.sql`
-   - `energy_vs_danceability_by_mood.sql`
-   - `explicit_vs_non_explicit_popularity.sql`
-   - `tempo_distribution_by_decade.sql`
-
----
-
-## 10. View the Dashboard
-
-### Option A: Local Streamlit Dashboard (Free)
-
-```bash
-streamlit run src/dashboard/app.py
-```
-
-Select **Local Parquet** (pointing to `./local_processed_output` or `./data/processed`) or **Amazon S3** (pointing to your `processed_bucket_name`) in the sidebar.
-
-### Option B: Deploy to Streamlit Community Cloud (Free Hosting)
-
-1. Push this repository to GitHub.
-2. Open [Streamlit Community Cloud](https://share.streamlit.io/) -> **New app**.
-3. Set:
-   - **Repository:** `likhilgowda/Spotify-data-engineering`
-   - **Branch:** `main`
-   - **Main file path:** `src/dashboard/app.py` (automatically uses lightweight `src/dashboard/requirements.txt`)
-4. Click **Deploy** — works out-of-the-box using the included `data/processed/` Parquet snapshot, or add AWS read-only keys from `.streamlit/secrets.toml.example` under **App Settings -> Secrets** to query your S3 bucket live.
-
-### Option C: Amazon QuickSight
-
-Follow the step-by-step setup in [dashboards/quicksight/dashboard_spec.md](dashboards/quicksight/dashboard_spec.md) and the structured definition in [dashboards/quicksight/dashboard_spec.json](dashboards/quicksight/dashboard_spec.json).
-
----
-
-## 11. Estimated Monthly AWS Cost (Low-Volume Daily Run)
-
-| Service | Usage Assumption (Daily Top 50 Global) | Estimated Monthly Cost |
-|---|---|---|
-| **AWS Lambda** | 30 invocations/mo, 256 MB, ~5s each | **\$0.00** (within AWS Free Tier) |
-| **Amazon EventBridge** | 30 scheduled rule invocations/mo | **\$0.00** |
-| **Amazon S3** | <100 MB raw + Parquet; 90d Glacier lifecycle | **< \$0.05** |
-| **AWS Glue Job (4.0)** | On-demand, 2x `G.1X` workers, ~2 min/day (1 hr/mo * 2 DPU * \$0.44) | **~ \$0.88 - \$1.50** |
-| **AWS Glue Crawler** | 2 DPU, ~1 min/day (~0.5 hr/mo * 2 DPU * \$0.44) | **~ \$0.44** |
-| **Amazon Athena** | <5 GB scanned/mo at \$5.00/TB | **< \$0.03** |
-| **QuickSight / Streamlit** | Streamlit is free locally; QuickSight Author (optional) is \$24/mo | **\$0.00** (Streamlit) / \$24 (QuickSight) |
-| **Total (Pipeline + Streamlit)** | | **~ \$1.40 - \$2.00 / month** |
-
----
-
-## 12. Run Unit Tests
-
-```bash
+### 3. Run Unit Tests (`pytest`)
+```powershell
 pytest -v
 ```
+
+---
+
+## Deploying to AWS with Terraform
+
+### 1. Package the Lambda Extractor
+```powershell
+New-Item -ItemType Directory -Force build/lambda_package | Out-Null
+Copy-Item src/lambda/spotify_extract.py build/lambda_package/
+pip install spotipy requests -t build/lambda_package/
+```
+
+### 2. Provision AWS Infrastructure
+```powershell
+cd terraform
+terraform init
+terraform apply `
+  -var="spotify_client_id=$env:SPOTIFY_CLIENT_ID" `
+  -var="spotify_client_secret=$env:SPOTIFY_CLIENT_SECRET" `
+  -var="lambda_source_dir=../build/lambda_package"
+
+terraform output
+```
+
+### 3. Run the AWS Pipeline & Query in Athena
+```powershell
+# Trigger extraction Lambda
+aws lambda invoke --function-name spotify-etl-dev-extract lambda_out.json
+
+# Run Glue PySpark ETL & Crawler (requires Glue enabled on your AWS account)
+aws glue start-job-run --job-name spotify-etl-dev-transform
+aws glue start-crawler --name spotify-etl-dev-processed-crawler
+```
+
+If your AWS account restricts Glue compute/crawlers, you can still populate `processed/` directly in S3 and register all 6 tables for Athena using [sql/athena/00_create_tables.sql](sql/athena/00_create_tables.sql), then run the 6 analytics queries in `sql/athena/` under workgroup `spotify-etl-dev-workgroup` and database `spotify_analytics`.
+
+---
+
+## Viewing & Deploying the Dashboards
+
+### Option A: Local Streamlit Dashboard
+```powershell
+streamlit run src/dashboard/app.py
+```
+Open `http://localhost:8501` and choose **Local Parquet** (`./local_processed_output` or `./data/processed`) or **Amazon S3**.
+
+### Option B: Streamlit Community Cloud (Free Public Hosting)
+1. Open [Streamlit Community Cloud](https://share.streamlit.io/) -> **New app**.
+2. Set **Repository** to `likhilgowda/Spotify-data-engineering`, **Branch** to `main`, and **Main file path** to `src/dashboard/app.py`.
+3. Click **Deploy** (uses root `requirements.txt` and loads `data/processed/` out-of-the-box).
+4. *(Optional — Live S3 Mode):* Create a least-privilege IAM user with `s3:ListBucket` (`s3:prefix`: `processed/*`) and `s3:GetObject` on `arn:aws:s3:::<processed-bucket>/processed/*`, and add the keys to **App Settings -> Secrets** using [.streamlit/secrets.toml.example](.streamlit/secrets.toml.example).
+
+### Option C: Amazon QuickSight
+Follow [dashboards/quicksight/dashboard_spec.md](dashboards/quicksight/dashboard_spec.md) and [dashboards/quicksight/dashboard_spec.json](dashboards/quicksight/dashboard_spec.json) to build all 7 visuals directly on top of the `spotify_analytics` Athena dataset.
+
+---
+
+## Estimated Monthly AWS Cost
+
+| Service | Usage Assumption (Daily Run) | Estimated Monthly Cost |
+|---|---|---|
+| **AWS Lambda** | 30 invocations/mo, 256 MB, ~35s | **\$0.00** (AWS Free Tier) |
+| **Amazon EventBridge** | 30 scheduled triggers/mo | **\$0.00** |
+| **Amazon S3** | <100 MB raw + Parquet, 90d Glacier rule | **< \$0.05** |
+| **AWS Glue 4.0 Job** | On-demand, 2x `G.1X` workers (~2 min/day) | **~ \$0.88 – \$1.50** |
+| **AWS Glue Crawler** | ~1 min/day (or \$0 using manual Athena DDL) | **\$0.00 – \$0.44** |
+| **Amazon Athena** | <5 GB scanned/mo at \$5.00/TB | **< \$0.03** |
+| **Dashboard** | Streamlit Cloud (**\$0.00**) / QuickSight (**\$24/mo**) | **\$0.00** (Streamlit) |
