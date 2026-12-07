@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.cache
+.spotify_cache*
+
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfvars
+!terraform/*.tfvars.example
+terraform/.terraform.lock.hcl
+terraform/builds/
+build/
+dist/
+*.zip
+lambda_out.json
+response.json
+
+# Streamlit Secrets
+.streamlit/secrets.toml
+
+# Miscellaneous
+0.26.0
+
+# Local Data & Spark
+local_raw_output/
+local_processed_output/
+spark-warehouse/
+metastore_db/
+derby.log
+*.parquet
+!data/processed/**/*.parquet
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

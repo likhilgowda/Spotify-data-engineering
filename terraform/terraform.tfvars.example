@@ -1,0 +1,9 @@
+project_name        = "spotify-etl"
+environment         = "dev"
+aws_region          = "us-east-1"
+spotify_playlist_id = "37i9dQZEVXbMDoHDwVN2tF"
+
+# Pass secrets via TF_VAR_spotify_client_id / TF_VAR_spotify_client_secret
+# or set them in a gitignored terraform.tfvars file:
+# spotify_client_id     = "your_client_id"
+# spotify_client_secret = "your_client_secret"

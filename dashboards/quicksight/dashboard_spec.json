@@ -1,0 +1,170 @@
+{
+  "dashboardName": "Spotify Top 50 Global Analytics",
+  "version": "1.0",
+  "dataSource": {
+    "type": "ATHENA",
+    "name": "spotify-athena-datasource",
+    "workGroup": "spotify-etl-dev-workgroup",
+    "database": "spotify_analytics"
+  },
+  "dataSet": {
+    "dataSetId": "spotify-top50-analytics-ds",
+    "name": "spotify_top50_analytics_ds",
+    "importMode": "SPICE",
+    "refreshSchedule": {
+      "frequency": "DAILY",
+      "startTimeUtc": "02:30"
+    },
+    "customSql": "SELECT f.track_id, t.track_name, f.artist_id AS primary_artist_id, a.artist_name AS primary_artist_name, a.followers_total AS artist_followers, a.popularity AS artist_popularity, COALESCE(ELEMENT_AT(a.genres, 1), 'unclassified') AS primary_genre, ARRAY_JOIN(a.genres, ', ') AS artist_genres, f.album_id, al.album_name, al.release_date, f.release_year, f.date_id, d.weekday AS release_weekday, f.popularity, f.duration_min, t.explicit, f.danceability, f.energy, f.valence, f.tempo, f.loudness, f.acousticness, f.speechiness, f.energy_category, f.mood, f.is_hit FROM spotify_analytics.fact_listening_features AS f INNER JOIN spotify_analytics.dim_track AS t ON f.track_id = t.track_id INNER JOIN spotify_analytics.dim_album AS al ON f.album_id = al.album_id LEFT JOIN spotify_analytics.dim_artist AS a ON f.artist_id = a.artist_id LEFT JOIN spotify_analytics.dim_date AS d ON f.date_id = d.date_id",
+    "calculatedColumns": [
+      {
+        "name": "explicit_label",
+        "expression": "ifelse({explicit} = 1, 'Explicit', 'Non-Explicit')"
+      },
+      {
+        "name": "release_decade",
+        "expression": "concat(toString(floor({release_year} / 10) * 10), 's')"
+      },
+      {
+        "name": "explicit_avg_popularity",
+        "expression": "avgIf({popularity}, {explicit} = 1)"
+      },
+      {
+        "name": "non_explicit_avg_popularity",
+        "expression": "avgIf({popularity}, {explicit} = 0)"
+      },
+      {
+        "name": "popularity_tier",
+        "expression": "ifelse({popularity} >= 90, 'Mega Hit (90+)', ifelse({popularity} >= 80, 'Hit (80-89)', 'Charting (<80)'))"
+      }
+    ]
+  },
+  "filters": [
+    {
+      "filterId": "filter-genre",
+      "column": "primary_genre",
+      "type": "CATEGORY_MULTI_SELECT",
+      "controlTitle": "Genre"
+    },
+    {
+      "filterId": "filter-mood",
+      "column": "mood",
+      "type": "CATEGORY_MULTI_SELECT",
+      "controlTitle": "Mood"
+    },
+    {
+      "filterId": "filter-release-year",
+      "column": "release_year",
+      "type": "NUMERIC_RANGE_OR_LIST",
+      "controlTitle": "Release Year"
+    },
+    {
+      "filterId": "filter-explicit",
+      "column": "explicit_label",
+      "type": "CATEGORY_MULTI_SELECT",
+      "controlTitle": "Explicit Content"
+    }
+  ],
+  "sheets": [
+    {
+      "sheetId": "spotify-overview-sheet",
+      "title": "Spotify Global Top 50 Overview",
+      "visuals": [
+        {
+          "visualId": "visual-1-top-10-tracks",
+          "title": "Top 10 Tracks by Popularity",
+          "type": "HORIZONTAL_BAR_CHART",
+          "fieldWells": {
+            "category": "track_name",
+            "value": {
+              "column": "popularity",
+              "aggregation": "MAX"
+            },
+            "tooltips": ["primary_artist_name", "mood", "duration_min"]
+          },
+          "topBottomFilter": {
+            "limit": 10,
+            "sortDirection": "DESC"
+          }
+        },
+        {
+          "visualId": "visual-2-top-artists-followers",
+          "title": "Top Artists by Followers",
+          "type": "HORIZONTAL_BAR_CHART",
+          "fieldWells": {
+            "category": "primary_artist_name",
+            "value": {
+              "column": "artist_followers",
+              "aggregation": "MAX"
+            },
+            "tooltips": ["primary_genre", "artist_popularity"]
+          },
+          "topBottomFilter": {
+            "limit": 15,
+            "sortDirection": "DESC"
+          }
+        },
+        {
+          "visualId": "visual-3-danceability-vs-energy",
+          "title": "Danceability vs Energy Scatter (Colored by Mood)",
+          "type": "SCATTER_PLOT",
+          "fieldWells": {
+            "xAxis": "danceability",
+            "yAxis": "energy",
+            "groupByColor": "mood",
+            "size": "popularity",
+            "label": "track_name"
+          }
+        },
+        {
+          "visualId": "visual-4-avg-valence-by-genre",
+          "title": "Avg Valence by Genre",
+          "type": "BAR_CHART",
+          "fieldWells": {
+            "xAxis": "primary_genre",
+            "value": {
+              "column": "valence",
+              "aggregation": "AVERAGE"
+            }
+          },
+          "sort": {
+            "by": "valence",
+            "direction": "DESC"
+          }
+        },
+        {
+          "visualId": "visual-5-popularity-distribution",
+          "title": "Popularity Distribution Histogram",
+          "type": "HISTOGRAM",
+          "fieldWells": {
+            "value": "popularity"
+          },
+          "binOptions": {
+            "binCount": 10
+          }
+        },
+        {
+          "visualId": "visual-6-explicit-vs-non-explicit-kpi",
+          "title": "Explicit vs Non-Explicit Avg Popularity",
+          "type": "KPI",
+          "fieldWells": {
+            "primaryValue": "explicit_avg_popularity",
+            "comparisonValue": "non_explicit_avg_popularity"
+          },
+          "comparisonMethod": "DIFFERENCE_PERCENTAGE"
+        },
+        {
+          "visualId": "visual-7-tempo-vs-loudness",
+          "title": "Tempo vs Loudness Scatter",
+          "type": "SCATTER_PLOT",
+          "fieldWells": {
+            "xAxis": "tempo",
+            "yAxis": "loudness",
+            "groupByColor": "energy_category",
+            "tooltips": ["track_name", "primary_artist_name", "popularity"]
+          }
+        }
+      ]
+    }
+  ]
+}
